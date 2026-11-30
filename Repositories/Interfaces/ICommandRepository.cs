@@ -11,10 +11,8 @@ public interface ICommandRepository
     Task<int>            GetPendingCountByDeviceIdAsync(string deviceId);
     Task<int>            GetTotalCountByDeviceIdAsync(string deviceId);
     Task                 MarkAsSentAsync(int id);
-    Task                 MarkAsExecutingAsync(int id);
     Task                 MarkAsExecutedAsync(int id, string? resultJson);
     Task                 MarkAsFailedAsync(int id, string errorMessage);
     Task                 CancelAsync(int id, string reason);
-    Task<List<Command>>  GetByDeviceIdAndStatusAsync(string deviceId, string status);
     Task<int>            CancelAllPendingByDeviceIdAsync(string deviceId);
 }

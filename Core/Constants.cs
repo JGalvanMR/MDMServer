@@ -39,7 +39,6 @@ public static class MdmConstants
         public const string GetBatteryDetail = "GET_BATTERY_DETAIL";
         public const string StartScreenStream = "START_SCREEN_STREAM";
         public const string StopScreenStream = "STOP_SCREEN_STREAM";
-		public const string GrantScreenCapture = "GRANT_SCREEN_CAPTURE";
 
         public static readonly string[] All =
     {
@@ -50,7 +49,7 @@ public static class MdmConstants
         SetBrightness, SendMessage, WakeScreen,TakeScreenshot, GetLogs, GetAppUsage,
         GetNetworkInfo, PushConfig, StartLocationTrack, StopLocationTrack, RingDevice,
         SetPasswordPolicy, GetBatteryDetail,StartScreenStream,
-        StopScreenStream, GrantScreenCapture
+        StopScreenStream
     };
 
         // Comandos destructivos que requieren parámetro confirm:true
@@ -76,12 +75,4 @@ public static class MdmConstants
         public const string RequestId = "X-Request-Id";
     }
 
-    public static class LogCategories
-    {
-        public const string Poll = "POLL";
-        public const string Command = "COMMAND";
-        public const string Register = "REGISTER";
-        public const string Heartbeat = "HEARTBEAT";
-        public const string Security = "SECURITY";
-    }
 }

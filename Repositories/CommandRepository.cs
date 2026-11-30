@@ -93,9 +93,6 @@ public class CommandRepository : ICommandRepository
         => await UpdateStatusAsync(id, "Sent",
             "SentAt = GETUTCDATE(),");
 
-    public async Task MarkAsExecutingAsync(int id)
-        => await UpdateStatusAsync(id, "Executing");
-
     public async Task MarkAsExecutedAsync(int id, string? resultJson)
     {
         using var conn = await _factory.CreateConnectionAsync();
@@ -136,16 +133,6 @@ public class CommandRepository : ICommandRepository
             WHERE Id = @Id AND Status IN ('Pending', 'Sent')",
             new { Id = id, Reason = reason }
         );
-    }
-
-    public async Task<List<Command>> GetByDeviceIdAndStatusAsync(string deviceId, string status)
-    {
-        using var conn = await _factory.CreateConnectionAsync();
-        var result = await conn.QueryAsync<Command>(
-            "SELECT * FROM dbo.Commands WHERE DeviceId = @DeviceId AND Status = @Status ORDER BY CreatedAt DESC",
-            new { DeviceId = deviceId, Status = status }
-        );
-        return result.ToList();
     }
 
     public async Task<int> CancelAllPendingByDeviceIdAsync(string deviceId)
