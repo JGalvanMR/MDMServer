@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using MDMServer.Core;
@@ -20,7 +22,7 @@ public class AdminApiKeyAttribute : Attribute, IAsyncActionFilter
 
         if (!context.HttpContext.Request.Headers.TryGetValue(
                 MdmConstants.Headers.AdminApiKey, out var providedKey)
-            || providedKey.ToString() != expectedKey)
+            || !KeysEqual(providedKey.ToString(), expectedKey))
         {
             logger.LogWarning(
                 "[SECURITY] Acceso admin rechazado. IP={Ip} Path={Path}",
@@ -34,5 +36,14 @@ public class AdminApiKeyAttribute : Attribute, IAsyncActionFilter
         }
 
         await next();
+    }
+
+    /// <summary>Comparación en tiempo constante (evita deducir la clave por diferencias de tiempo).</summary>
+    private static bool KeysEqual(string provided, string expected)
+    {
+        // Se comparan hashes: iguala la longitud y no filtra la longitud de la clave real.
+        var a = SHA256.HashData(Encoding.UTF8.GetBytes(provided));
+        var b = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
+        return CryptographicOperations.FixedTimeEquals(a, b);
     }
 }

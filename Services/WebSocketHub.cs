@@ -12,24 +12,22 @@ namespace MDMServer.Services;
 /// </summary>
 public interface IWebSocketHub
 {
-    Task HandleConnectionAsync(string deviceId, WebSocket ws, CancellationToken ct);
+    /// <summary>
+    /// Ciclo de vida de la conexión de un dispositivo. Bloquea hasta que cierra.
+    /// <paramref name="onText"/> procesa cada mensaje de texto de ESTA conexión (un handler por
+    /// conexión: antes era un evento global compartido, donde <c>await</c> solo esperaba al último
+    /// suscriptor, las excepciones de los demás se perdían y cada mensaje se entregaba N veces).
+    /// </summary>
+    Task HandleConnectionAsync(string deviceId, WebSocket ws, Func<string, Task> onText, CancellationToken ct);
     Task<bool> PushCommandAsync(string deviceId, WsCommandMessage message);
     bool IsOnline(string deviceId);
     int OnlineCount { get; }
     IReadOnlyList<string> OnlineDeviceIds { get; }
-    event Func<string, string, Task>? OnMessageReceived;
-    event Func<string, string, Task>? OnMessageText;
-    event Func<string, byte[], Task>? OnMessageBinary;
     Task<bool> SendTextAsync(string deviceId, string text);
-    Task<bool> SendBinaryToViewer(string deviceId, byte[] data);
 }
 
 public class WebSocketHub : IWebSocketHub
 {
-    public event Func<string, string, Task>? OnMessageText;
-    public event Func<string, byte[], Task>? OnMessageBinary;
-    public event Func<string, string, Task>? OnMessageReceived;
-
     private readonly ConcurrentDictionary<string, WebSocketConnection> _connections = new();
     private readonly ILogger<WebSocketHub> _logger;
     private readonly StreamingConnectionManager _connMgr;
@@ -69,7 +67,7 @@ public class WebSocketHub : IWebSocketHub
     /// Bloquea hasta que la conexión cierra.
     /// </summary>
     public async Task HandleConnectionAsync(
-        string deviceId, WebSocket ws, CancellationToken ct)
+        string deviceId, WebSocket ws, Func<string, Task> onText, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
 
@@ -123,7 +121,7 @@ public class WebSocketHub : IWebSocketHub
 
         try
         {
-            await ReceiveLoopAsync(conn, ct);
+            await ReceiveLoopAsync(conn, onText, ct);
         }
         finally
         {
@@ -175,15 +173,12 @@ public class WebSocketHub : IWebSocketHub
     }
 
     /// <summary>
-    /// Loop principal de recepción con soporte correcto de fragmentación WebSocket.
-    ///
-    /// FIX: La versión anterior hacía un único ReceiveAsync y emitía el evento
-    /// inmediatamente. Los mensajes WebSocket (especialmente frames H264 grandes
-    /// o JSON con SPS/PPS) pueden llegar fragmentados en múltiples chunks.
-    /// Sin el loop do...while(!EndOfMessage) el payload llega truncado o
-    /// completamente ignorado en el caso de fragmentos intermedios.
+    /// Loop principal de recepción con soporte correcto de fragmentación WebSocket:
+    /// un mensaje puede llegar en varios frames, así que se ensambla completo
+    /// (do...while(!EndOfMessage)) antes de entregarlo a <paramref name="onText"/>.
     /// </summary>
-    private async Task ReceiveLoopAsync(WebSocketConnection conn, CancellationToken ct)
+    private async Task ReceiveLoopAsync(
+        WebSocketConnection conn, Func<string, Task> onText, CancellationToken ct)
     {
         var buffer = new byte[ReadBufferSize];
 
@@ -245,13 +240,15 @@ public class WebSocketHub : IWebSocketHub
                 if (msgType == WebSocketMessageType.Text)
                 {
                     var text = Encoding.UTF8.GetString(payload);
-                    if (OnMessageText != null)
-                        await OnMessageText.Invoke(conn.DeviceId, text);
-                }
-                else if (msgType == WebSocketMessageType.Binary)
-                {
-                    if (OnMessageBinary != null)
-                        await OnMessageBinary.Invoke(conn.DeviceId, payload);
+                    try
+                    {
+                        await onText(text);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // Un mensaje defectuoso no debe tumbar la conexión del dispositivo.
+                        _logger.LogWarning(ex, "Error procesando mensaje WS de {DeviceId}", conn.DeviceId);
+                    }
                 }
             }
             catch (OperationCanceledException) { break; }
@@ -270,28 +267,6 @@ public class WebSocketHub : IWebSocketHub
 
         var bytes = Encoding.UTF8.GetBytes(text);
         await conn.SendAsync(bytes, WebSocketMessageType.Text, true);
-        return true;
-    }
-
-    public async Task<bool> SendBinaryToViewer(string deviceId, byte[] data)
-    {
-        var viewers = _connMgr.GetViewersForDevice(deviceId);
-        if (viewers.Count == 0) return false;
-
-        var tasks = viewers.Select(async ws =>
-        {
-            try
-            {
-                if (ws.State == WebSocketState.Open)
-                    await ws.SendAsync(data, WebSocketMessageType.Binary, true, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug("SendBinaryToViewer error: {Error}", ex.Message);
-            }
-        });
-
-        await Task.WhenAll(tasks);
         return true;
     }
 
@@ -320,8 +295,6 @@ public class WebSocketConnection
     public string DeviceId { get; }
     public DateTime ConnectedAt { get; } = DateTime.UtcNow;
 
-    public event Action<string>? MessageReceived;
-
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
     public WebSocketConnection(WebSocket ws, string deviceId)
@@ -341,6 +314,4 @@ public class WebSocketConnection
         }
         finally { _sendLock.Release(); }
     }
-
-    public void OnMessageReceived(string json) => MessageReceived?.Invoke(json);
 }

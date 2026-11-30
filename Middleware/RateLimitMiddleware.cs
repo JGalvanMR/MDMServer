@@ -167,11 +167,3 @@ public class RateLimitMiddleware : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 }
-
-public class RateLimitOptions
-{
-    public int PollWindowSeconds    { get; set; } = 10;
-    public int PollMaxRequests      { get; set; } = 3;
-    public int RegisterWindowSeconds { get; set; } = 60;
-    public int RegisterMaxRequests  { get; set; } = 5;
-}

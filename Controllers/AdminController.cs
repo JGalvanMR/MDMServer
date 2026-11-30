@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using MDMServer.Core;
+using MDMServer.Core.Exceptions;
 using MDMServer.DTOs.Command;
 using MDMServer.Filters;
 using MDMServer.Services;
@@ -241,13 +242,36 @@ public class AdminController : ControllerBase
                 var response = await _commandService.SendAsync(singleRequest, ip);
                 results.Add(new { deviceId, success = true, commandId = response.CommandId });
             }
+            catch (MdmException ex)
+            {
+                // Errores de negocio/validación: el mensaje es seguro de mostrar.
+                results.Add(new { deviceId, success = false, error = ex.Message });
+            }
             catch (Exception ex)
             {
-                results.Add(new { deviceId, success = false, error = ex.Message });
+                // No filtrar detalles internos al cliente.
+                _logger.LogError(ex, "Bulk command: error inesperado para {DeviceId}", deviceId);
+                results.Add(new { deviceId, success = false, error = "Error interno al enviar el comando." });
             }
         }
 
         return Ok(ApiResponse<object>.Ok(new { total = results.Count, results }, requestId: Rid()));
+    }
+
+    // ── POST /api/admin/viewer-ticket ─────────────────────────────────────────
+    // Ticket de un solo uso (30 s) para abrir /ws/viewer?ticket=... sin enviar la clave admin por el socket.
+    [HttpPost("viewer-ticket")]
+    public IActionResult IssueViewerTicket([FromServices] IViewerTicketService tickets)
+    {
+        try
+        {
+            var (ticket, ttl) = tickets.Issue();
+            return Ok(ApiResponse<object>.Ok(new { ticket, expiresInSeconds = ttl }, requestId: Rid()));
+        }
+        catch (InvalidOperationException)
+        {
+            return StatusCode(429, ApiResponse.Fail("Demasiados tickets pendientes. Reintenta en unos segundos.", Rid()));
+        }
     }
 
     // ── GET /api/admin/ws-status ─────────────────────────────────────────────

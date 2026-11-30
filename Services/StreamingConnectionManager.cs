@@ -3,10 +3,11 @@ using System.Net.WebSockets;
 
 namespace MDMServer.Services;
 
+/// <summary>Registro de viewers conectados y de qué dispositivo observa cada uno.</summary>
 public class StreamingConnectionManager
 {
-    // viewerId → WebSocket del viewer
-    private readonly ConcurrentDictionary<string, WebSocket> _viewers = new();
+    // viewerId → conexión del viewer
+    private readonly ConcurrentDictionary<string, ViewerConnection> _viewers = new();
 
     // viewerId → deviceId
     private readonly ConcurrentDictionary<string, string> _viewerToDevice = new();
@@ -14,28 +15,13 @@ public class StreamingConnectionManager
     // deviceId → set de viewerIds activos
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _deviceToViewers = new();
 
-    // ── FIX: Cache del último video_config (SPS/PPS) por dispositivo ─────────
-    // Un viewer que se conecta DESPUÉS de que el Android envió video_config
-    // nunca recibirá ese mensaje. Sin él, Broadway.js no puede inicializar
-    // el decodificador y todos los frames binarios subsiguientes se descartan.
-    // La solución: cachear el último video_config recibido y enviarlo
-    // inmediatamente al viewer al momento de hacer "watch".
-    private readonly ConcurrentDictionary<string, string> _videoConfigCache = new();
+    public int ViewerCount => _viewers.Count;
 
-    // ─────────────────────────────────────────────────────────────────────────
-
-    public void AddViewer(string viewerId, WebSocket ws)
+    public ViewerConnection AddViewer(string viewerId, WebSocket ws)
     {
-        _viewers[viewerId] = ws;
-    }
-
-    public void MapViewerToDeviceV1(string viewerId, string deviceId)
-    {
-        _viewerToDevice[viewerId] = deviceId;
-
-        var viewers = _deviceToViewers.GetOrAdd(
-            deviceId, _ => new ConcurrentDictionary<string, byte>());
-        viewers[viewerId] = 0;
+        var viewer = new ViewerConnection(viewerId, ws);
+        _viewers[viewerId] = viewer;
+        return viewer;
     }
 
     public void MapViewerToDevice(string viewerId, string deviceId)
@@ -60,41 +46,25 @@ public class StreamingConnectionManager
     }
 
     /// <summary>
-    /// Retorna los WebSockets de viewers activos para un dispositivo.
-    ///
-    /// FIX: La versión anterior solo filtraba por WebSocketState.Open pero
-    /// dejaba las entradas stale en los diccionarios. Con el tiempo, estos
-    /// acumulan referencias a sockets muertos que nunca se limpian, causando:
-    ///   1. Memory leak progresivo en sesiones largas
-    ///   2. Intentos de envío a sockets cerrados con error silencioso
-    ///   3. Ralentización de GetViewersForDevice al iterar entradas muertas
-    ///
-    /// Ahora se limpia inline durante la enumeración: thread-safe porque
-    /// ConcurrentDictionary.TryRemove es atómico.
+    /// Viewers abiertos que observan un dispositivo. Limpia en línea las entradas de viewers que se
+    /// cayeron sin pasar por <see cref="RemoveViewer"/> (ConcurrentDictionary.TryRemove es atómico).
     /// </summary>
-    public List<WebSocket> GetViewersForDevice(string deviceId)
+    public List<ViewerConnection> GetViewersForDevice(string deviceId)
     {
         if (!_deviceToViewers.TryGetValue(deviceId, out var viewers))
-            return new List<WebSocket>();
+            return new List<ViewerConnection>();
 
-        var result = new List<WebSocket>();
+        var result = new List<ViewerConnection>();
         var stale = new List<string>();
 
         foreach (var viewerId in viewers.Keys)
         {
-            if (_viewers.TryGetValue(viewerId, out var ws) &&
-                ws.State == WebSocketState.Open)
-            {
-                result.Add(ws);
-            }
+            if (_viewers.TryGetValue(viewerId, out var viewer) && viewer.IsOpen)
+                result.Add(viewer);
             else
-            {
-                // Viewer desconectado sin pasar por RemoveViewer (p.ej. caída de red)
                 stale.Add(viewerId);
-            }
         }
 
-        // Limpiar entradas muertas para evitar acumulación
         foreach (var id in stale)
         {
             viewers.TryRemove(id, out _);
@@ -102,15 +72,11 @@ public class StreamingConnectionManager
             _viewerToDevice.TryRemove(id, out _);
         }
 
-        // Si el set quedó vacío, limpiar también la entrada del device
         if (viewers.IsEmpty)
             _deviceToViewers.TryRemove(deviceId, out _);
 
         return result;
     }
-
-    public WebSocket? GetFirstViewerForDevice(string deviceId)
-        => GetViewersForDevice(deviceId).FirstOrDefault();
 
     public string? GetDeviceForViewer(string viewerId)
         => _viewerToDevice.TryGetValue(viewerId, out var deviceId) ? deviceId : null;
@@ -129,45 +95,5 @@ public class StreamingConnectionManager
         }
 
         _viewers.TryRemove(viewerId, out _);
-    }
-
-    public void RemoveViewerByDevice(string deviceId)
-    {
-        if (_deviceToViewers.TryRemove(deviceId, out var viewers))
-        {
-            foreach (var viewerId in viewers.Keys)
-            {
-                _viewerToDevice.TryRemove(viewerId, out _);
-                _viewers.TryRemove(viewerId, out _);
-            }
-        }
-    }
-
-    // ── Video config cache ────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Persiste el último video_config recibido del dispositivo.
-    /// Llamar cada vez que se recibe un mensaje de tipo "video_config".
-    /// </summary>
-    public void SetVideoConfig(string deviceId, string configJson)
-    {
-        _videoConfigCache[deviceId] = configJson;
-    }
-
-    /// <summary>
-    /// Retorna el último video_config cacheado, o null si el dispositivo
-    /// aún no ha enviado uno.
-    /// </summary>
-    public string? GetVideoConfig(string deviceId)
-        => _videoConfigCache.TryGetValue(deviceId, out var cfg) ? cfg : null;
-
-    /// <summary>
-    /// Limpia el cache de video_config cuando el dispositivo se desconecta.
-    /// Garantiza que un viewer que llegue después de la reconexión del
-    /// dispositivo no reciba un config obsoleto.
-    /// </summary>
-    public void ClearVideoConfig(string deviceId)
-    {
-        _videoConfigCache.TryRemove(deviceId, out _);
     }
 }
