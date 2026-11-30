@@ -8,6 +8,13 @@
     <Version>1.0.0</Version>
   </PropertyGroup>
 
+  <!-- El proyecto de pruebas vive dentro de esta carpeta: no debe compilarse como parte del servidor. -->
+  <ItemGroup>
+    <Compile Remove="tests\**" />
+    <EmbeddedResource Remove="tests\**" />
+    <None Remove="tests\**" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Dapper" Version="2.1.35" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="5.2.1" />
