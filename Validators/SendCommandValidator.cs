@@ -37,6 +37,14 @@ public class SendCommandValidator : AbstractValidator<SendCommandRequest>
             .LessThanOrEqualTo(10080).WithMessage("Máximo 7 días (10080 min).")
             .When(x => x.ExpiresInMinutes.HasValue);
 
+        // Parameters: tamaño acotado y JSON válido (el cliente Android los parsea como JSON).
+        RuleFor(x => x.Parameters)
+            .MaximumLength(MaxParametersLength)
+            .WithMessage($"Parameters excede {MaxParametersLength} caracteres.")
+            .Must(BeValidJson)
+            .WithMessage("Parameters debe ser JSON válido.")
+            .When(x => !string.IsNullOrWhiteSpace(x.Parameters));
+
         // Solo REBOOT_DEVICE y WIPE_DATA requieren {"confirm":true}
         RuleFor(x => x.Parameters)
             .Must(ContainsConfirmTrue)
@@ -44,6 +52,14 @@ public class SendCommandValidator : AbstractValidator<SendCommandRequest>
                 "Los comandos REBOOT_DEVICE y WIPE_DATA requieren " +
                 "{\"confirm\":true} en Parameters.")
             .When(x => RequireConfirm.Contains(x.CommandType));
+    }
+
+    private const int MaxParametersLength = 16_384;
+
+    private static bool BeValidJson(string? parameters)
+    {
+        try { using var _ = System.Text.Json.JsonDocument.Parse(parameters!); return true; }
+        catch { return false; }
     }
 
     private static bool ContainsConfirmTrue(string? parameters)

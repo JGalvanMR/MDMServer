@@ -1,3 +1,4 @@
+using FluentValidation;
 using MDMServer.Core;
 using MDMServer.Core.Exceptions;
 using MDMServer.DTOs.Command;
@@ -26,13 +27,15 @@ public class CommandService : ICommandService
     private readonly ILogger<CommandService> _logger;
     private readonly IWebSocketHub _wsHub;
     private readonly ITelemetryRepository _telemetryRepo;
+    private readonly IValidator<SendCommandRequest> _sendValidator;
 
     public CommandService(
         ICommandRepository commandRepo,
         IDeviceRepository deviceRepo,
         IConfiguration config,
-ITelemetryRepository telemetryRepo,
-        IWebSocketHub wsHub,          // ← agregar
+        ITelemetryRepository telemetryRepo,
+        IWebSocketHub wsHub,
+        IValidator<SendCommandRequest> sendValidator,
         ILogger<CommandService> logger)
     {
         _commandRepo = commandRepo;
@@ -40,12 +43,21 @@ ITelemetryRepository telemetryRepo,
         _config = config;
         _telemetryRepo = telemetryRepo;
         _wsHub = wsHub;
+        _sendValidator = sendValidator;
         _logger = logger;
     }
 
     public async Task<SendCommandResponse> SendAsync(
         SendCommandRequest request, string createdByIp)
     {
+        // Validación centralizada: aquí pasan TODOS los caminos (comando simple, bulk, tracking,
+        // screenshot…), de modo que ninguno pueda saltarse las reglas (p. ej. WIPE_DATA sin confirm).
+        var validation = await _sendValidator.ValidateAsync(request);
+        if (!validation.IsValid)
+            throw new MdmException(
+                string.Join(" ", validation.Errors.Select(e => e.ErrorMessage).Distinct()),
+                400, "VALIDATION_ERROR");
+
         if (!await _deviceRepo.ExistsAsync(request.DeviceId))
             throw new DeviceNotFoundException(request.DeviceId);
 
