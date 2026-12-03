@@ -1,5 +1,6 @@
 using FluentValidation;
 using FluentValidation.AspNetCore;
+using MDMServer.Core;
 using MDMServer.Data;
 using MDMServer.Endpoints;
 using MDMServer.Filters;
@@ -93,6 +94,7 @@ builder.Services.AddScoped<ITelemetryRepository, TelemetryRepository>();
 builder.Services.AddSingleton<StreamingConnectionManager>();
 builder.Services.AddSingleton<IViewerTicketService, ViewerTicketService>();
 builder.Services.Configure<WsOptions>(builder.Configuration.GetSection("Mdm:Ws"));
+builder.Services.Configure<CommandSchemaOptions>(builder.Configuration.GetSection("Mdm:CommandSchema"));
 builder.Services.AddSingleton<IWebSocketHub, WebSocketHub>();
 builder.Services.AddHostedService<WsMetricsReporter>();
 

@@ -217,6 +217,40 @@ public class AdminController : ControllerBase
         return Ok(ApiResponse.OkEmpty($"Comando {id} cancelado.", Rid()));
     }
 
+    // ── GET /api/admin/commands/catalog ───────────────────────────────────────
+    // Fuente única de los comandos disponibles y sus parámetros; el panel la usa para construir el formulario.
+    [HttpGet("commands/catalog")]
+    public IActionResult GetCommandCatalog()
+    {
+        var commands = CommandCatalog.All.Select(c => new
+        {
+            type = c.Type,
+            group = c.Group,
+            label = c.Label,
+            description = c.Description,
+            dangerous = c.Dangerous,
+            requiresDeviceOwner = c.RequiresDeviceOwner,
+            since = c.Since,
+            autoConfirm = c.AutoConfirm,
+            hasRequiredParams = c.HasRequiredParams,
+            parameters = c.Params.Select(p => new
+            {
+                name = p.Name,
+                type = p.Type,
+                required = p.Required,
+                description = p.Description,
+                example = p.Example,
+                min = p.Min,
+                max = p.Max,
+                enumValues = p.Enum,
+                maxLength = p.MaxLength,
+                mustBeTrue = p.MustBeTrue,
+            }),
+        });
+        return Ok(ApiResponse<object>.Ok(
+            new { protocolVersion = CommandCatalog.ProtocolVersion, commands }, requestId: Rid()));
+    }
+
     // ── POST /api/admin/commands/bulk ─────────────────────────────────────────
     [HttpPost("commands/bulk")]
     public async Task<IActionResult> SendBulkCommand([FromBody] BulkCommandRequest request)
