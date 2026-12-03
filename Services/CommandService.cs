@@ -28,6 +28,7 @@ public class CommandService : ICommandService
     private readonly IWebSocketHub _wsHub;
     private readonly ITelemetryRepository _telemetryRepo;
     private readonly IValidator<SendCommandRequest> _sendValidator;
+    private readonly IClientInfoRegistry? _clientInfo;
 
     public CommandService(
         ICommandRepository commandRepo,
@@ -36,8 +37,10 @@ public class CommandService : ICommandService
         ITelemetryRepository telemetryRepo,
         IWebSocketHub wsHub,
         IValidator<SendCommandRequest> sendValidator,
-        ILogger<CommandService> logger)
+        ILogger<CommandService> logger,
+        IClientInfoRegistry? clientInfo = null)
     {
+        _clientInfo = clientInfo;
         _commandRepo = commandRepo;
         _deviceRepo = deviceRepo;
         _config = config;
@@ -57,6 +60,17 @@ public class CommandService : ICommandService
             throw new MdmException(
                 string.Join(" ", validation.Errors.Select(e => e.ErrorMessage).Distinct()),
                 400, "VALIDATION_ERROR");
+
+        // Compatibilidad: si el dispositivo declaró un protocolo anterior al que introdujo el comando, se rechaza
+        // con un mensaje claro en vez de encolar algo que la app no sabe ejecutar. Si el servidor aún no ha
+        // visto al dispositivo (p. ej. tras reiniciar) no se puede saber y se deja pasar.
+        var known = _clientInfo?.Get(request.DeviceId);
+        if (known is not null)
+        {
+            var incompatible = CommandCatalog.CheckCompatibility(request.CommandType, known.ProtocolVersion);
+            if (incompatible is not null)
+                throw new MdmException(incompatible, 422, "COMMAND_NOT_SUPPORTED");
+        }
 
         if (!await _deviceRepo.ExistsAsync(request.DeviceId))
             throw new DeviceNotFoundException(request.DeviceId);

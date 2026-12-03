@@ -168,6 +168,18 @@ public static class CommandCatalog
     private static readonly Dictionary<string, CommandSpec> ByType =
         All.ToDictionary(c => c.Type, StringComparer.Ordinal);
 
+    /// <summary>
+    /// Fase C: null si el dispositivo soporta el comando; si no, el motivo en lenguaje claro.
+    /// Un dispositivo que declara protocolo menor al que introdujo el comando no puede ejecutarlo.
+    /// </summary>
+    public static string? CheckCompatibility(string commandType, int deviceProtocol)
+    {
+        var spec = Find(commandType);
+        if (spec is null || deviceProtocol >= spec.Since) return null;
+        return $"El dispositivo usa el protocolo v{deviceProtocol} y {commandType} requiere v{spec.Since} o superior. " +
+               "Actualiza la app del dispositivo.";
+    }
+
     public static CommandSpec? Find(string commandType) =>
         ByType.TryGetValue(commandType, out var spec) ? spec : null;
 
