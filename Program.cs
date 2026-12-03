@@ -145,8 +145,15 @@ app.UseWebSockets(new WebSocketOptions
 });
 
 app.UseCors();
+
+// Panel de administración (build de Vite en wwwroot). Si no hay wwwroot (desarrollo) estas líneas no hacen nada.
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
 app.MapHealthChecks("/health");
 app.MapControllers();
+// Rutas del panel (SPA): todo lo que no sea API, WebSocket ni health devuelve index.html
+app.MapFallbackToFile("{*path:regex(^(?!api/|ws/|health).*$)}", "index.html");
 
 // ── Verificar DB al arrancar (usando el health check) ────────────────────────
 using (var scope = app.Services.CreateScope())
