@@ -92,7 +92,9 @@ builder.Services.AddHostedService<CommandExpiryService>();
 builder.Services.AddScoped<ITelemetryRepository, TelemetryRepository>();
 builder.Services.AddSingleton<StreamingConnectionManager>();
 builder.Services.AddSingleton<IViewerTicketService, ViewerTicketService>();
+builder.Services.Configure<WsOptions>(builder.Configuration.GetSection("Mdm:Ws"));
 builder.Services.AddSingleton<IWebSocketHub, WebSocketHub>();
+builder.Services.AddHostedService<WsMetricsReporter>();
 
 builder.WebHost.ConfigureKestrel(options =>
 {

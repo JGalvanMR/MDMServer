@@ -402,6 +402,11 @@ public static class WebSocketEndpoints
                     await cmdSvc.ReportResultAsync(deviceId,
                         new MDMServer.DTOs.Poll.CommandResultRequest(
                             commandId, success, resultJson, errorMessage));
+                    WsMetrics.CommandResults.Add(1, new KeyValuePair<string, object?>("success", success));
+                    // Nunca se registra el contenido del resultado ni del error: pueden traer datos del dispositivo.
+                    logger.LogInformation(
+                        "WS resultado: DeviceId={DeviceId} CommandId={CommandId} Success={Success} ResultBytes={ResultBytes}",
+                        deviceId, commandId, success, resultJson?.Length ?? 0);
                     break;
 
                 case "STATUS":

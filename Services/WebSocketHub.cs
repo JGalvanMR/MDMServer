@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using MDMServer.Core;
+using Microsoft.Extensions.Options;
 
 namespace MDMServer.Services;
 
@@ -40,7 +41,8 @@ public class WebSocketHub : IWebSocketHub
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    private const int PingIntervalSeconds = 30;
+    private readonly TimeSpan _pingInterval;
+    private readonly TimeSpan _pongTimeout;
 
     // Tamaño del buffer por lectura individual (no limita el mensaje total)
     private const int ReadBufferSize = 65536; // 64KB por chunk
@@ -48,10 +50,15 @@ public class WebSocketHub : IWebSocketHub
     // Límite máximo de un mensaje ensamblado
     private const int MaxMessageSize = 5 * 1024 * 1024; // 5MB
 
-    public WebSocketHub(ILogger<WebSocketHub> logger, StreamingConnectionManager connMgr)
+    public WebSocketHub(
+        ILogger<WebSocketHub> logger, StreamingConnectionManager connMgr, IOptions<WsOptions>? options = null)
     {
         _logger = logger;
         _connMgr = connMgr;
+        var o = options?.Value ?? new WsOptions();
+        _pingInterval = TimeSpan.FromSeconds(Math.Max(o.PingIntervalSeconds, 1));
+        // El timeout debe superar al intervalo de ping, o se cerraría una conexión sana entre dos PING.
+        _pongTimeout = TimeSpan.FromSeconds(Math.Max(o.PongTimeoutSeconds, o.PingIntervalSeconds + 1));
     }
 
     public int OnlineCount => _connections.Count(c => c.Value.IsAlive);
@@ -103,6 +110,7 @@ public class WebSocketHub : IWebSocketHub
                 {
                     _logger.LogInformation(
                         "WS cerrando conexión previa de {DeviceId} (anti-zombi)", deviceId);
+                    oldConn.CloseReason = "replaced";
                     await oldConn.Ws.CloseAsync(
                         WebSocketCloseStatus.PolicyViolation,
                         "Replaced by new connection",
@@ -114,7 +122,16 @@ public class WebSocketHub : IWebSocketHub
 
         var conn = new WebSocketConnection(ws, deviceId);
         _connections[deviceId] = conn;
-        _logger.LogInformation("WS conectado: {DeviceId}", deviceId);
+        WsMetrics.ConnectionsOpened.Add(1);
+        WsMetrics.ActiveConnections.Add(1);
+
+        // Todo lo que se registre durante esta conexión lleva DeviceId y ConnectionId.
+        using var logScope = _logger.BeginScope(new Dictionary<string, object>
+        {
+            ["DeviceId"] = deviceId,
+            ["ConnectionId"] = conn.ConnectionId,
+        });
+        _logger.LogInformation("WS conectado: {DeviceId} (conexión {ConnectionId})", deviceId, conn.ConnectionId);
 
         using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var pingTask = PingLoopAsync(conn, pingCts.Token);
@@ -122,6 +139,11 @@ public class WebSocketHub : IWebSocketHub
         try
         {
             await ReceiveLoopAsync(conn, onText, ct);
+        }
+        catch (Exception) when (conn.CloseReason == "closed")
+        {
+            conn.CloseReason = "error";
+            throw;
         }
         finally
         {
@@ -141,7 +163,12 @@ public class WebSocketHub : IWebSocketHub
                 _connections.TryRemove(deviceId, out _);
             }
 
-            _logger.LogInformation("WS desconectado: {DeviceId}", deviceId);
+            WsMetrics.ActiveConnections.Add(-1);
+            WsMetrics.ConnectionsClosed.Add(1, new KeyValuePair<string, object?>("reason", conn.CloseReason));
+            _logger.LogInformation(
+                "WS desconectado: {DeviceId} (conexión {ConnectionId}) motivo={Reason} duración={DurationSeconds}s",
+                deviceId, conn.ConnectionId, conn.CloseReason,
+                (int)(DateTime.UtcNow - conn.ConnectedAt).TotalSeconds);
         }
     }
 
@@ -152,13 +179,28 @@ public class WebSocketHub : IWebSocketHub
     public async Task<bool> PushCommandAsync(string deviceId, WsCommandMessage message)
     {
         if (!_connections.TryGetValue(deviceId, out var conn) || !conn.IsAlive)
+        {
+            WsMetrics.CommandPushes.Add(1, new KeyValuePair<string, object?>("result", "offline"));
             return false;
+        }
+
+        // Sin señales del dispositivo desde hace más de un timeout: el socket parece abierto pero la
+        // red está caída. Se devuelve false para que el comando quede en cola y salga por polling.
+        if (conn.IdleFor(DateTime.UtcNow) > _pongTimeout)
+        {
+            WsMetrics.CommandPushes.Add(1, new KeyValuePair<string, object?>("result", "stale"));
+            _logger.LogWarning(
+                "WS push omitido: {DeviceId} sin actividad desde hace {IdleSeconds}s; el comando se entregará por polling",
+                deviceId, (int)conn.IdleFor(DateTime.UtcNow).TotalSeconds);
+            return false;
+        }
 
         try
         {
             var json = JsonSerializer.Serialize(message, _jsonOpts);
             var bytes = Encoding.UTF8.GetBytes(json);
             await conn.SendAsync(bytes, WebSocketMessageType.Text, true);
+            WsMetrics.CommandPushes.Add(1, new KeyValuePair<string, object?>("result", "sent"));
             _logger.LogInformation(
                 "WS push: DeviceId={DeviceId} CommandId={Id} Type={Type}",
                 deviceId, message.CommandId, message.CommandType);
@@ -166,6 +208,7 @@ public class WebSocketHub : IWebSocketHub
         }
         catch (Exception ex)
         {
+            WsMetrics.CommandPushes.Add(1, new KeyValuePair<string, object?>("result", "failed"));
             _logger.LogWarning(
                 "WS push fallido para {DeviceId}: {Error}", deviceId, ex.Message);
             return false;
@@ -198,6 +241,7 @@ public class WebSocketHub : IWebSocketHub
                 do
                 {
                     result = await conn.Ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+                    conn.Touch();
 
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
@@ -255,6 +299,7 @@ public class WebSocketHub : IWebSocketHub
             catch (WebSocketException ex)
             {
                 _logger.LogDebug("WS error {DeviceId}: {Msg}", conn.DeviceId, ex.Message);
+                if (conn.CloseReason == "closed") conn.CloseReason = "error";
                 break;
             }
         }
@@ -270,14 +315,42 @@ public class WebSocketHub : IWebSocketHub
         return true;
     }
 
+    /// <summary>
+    /// Cierra una conexión cuyo extremo ya no responde. No se espera el handshake de cierre completo
+    /// (un peer muerto nunca lo contesta): se intenta un cierre ordenado con tope de 2 s y luego se aborta,
+    /// lo que libera el <c>ReceiveAsync</c> pendiente y deja correr el bloque finally de la conexión.
+    /// </summary>
+    private static async Task AbortAsync(WebSocketConnection conn)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await conn.Ws.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Pong timeout", cts.Token);
+        }
+        catch { /* el peer no está: se aborta igualmente */ }
+        finally { conn.Ws.Abort(); }
+    }
+
     private async Task PingLoopAsync(WebSocketConnection conn, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested && conn.IsAlive)
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(PingIntervalSeconds), ct);
+                await Task.Delay(_pingInterval, ct);
                 if (!conn.IsAlive) break;
+
+                var idle = conn.IdleFor(DateTime.UtcNow);
+                if (idle > _pongTimeout)
+                {
+                    conn.CloseReason = "pong_timeout";
+                    WsMetrics.PongTimeouts.Add(1);
+                    _logger.LogWarning(
+                        "WS sin actividad de {DeviceId} desde hace {IdleSeconds}s (límite {LimitSeconds}s): cerrando conexión",
+                        conn.DeviceId, (int)idle.TotalSeconds, (int)_pongTimeout.TotalSeconds);
+                    await AbortAsync(conn);
+                    break;
+                }
 
                 var ping = JsonSerializer.Serialize(new { type = "PING" });
                 var bytes = Encoding.UTF8.GetBytes(ping);
@@ -294,6 +367,21 @@ public class WebSocketConnection
     public WebSocket Ws { get; }
     public string DeviceId { get; }
     public DateTime ConnectedAt { get; } = DateTime.UtcNow;
+
+    /// <summary>Identificador corto para correlacionar los logs de una misma conexión.</summary>
+    public string ConnectionId { get; } = Guid.NewGuid().ToString("N")[..8];
+
+    /// <summary>Por qué terminó la conexión: closed, replaced, pong_timeout o error.</summary>
+    public volatile string CloseReason = "closed";
+
+    private long _lastActivityTicks = DateTime.UtcNow.Ticks;
+
+    /// <summary>Marca actividad del dispositivo (cualquier mensaje recibido, no solo PONG).</summary>
+    public void Touch() => Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
+
+    /// <summary>Tiempo transcurrido sin recibir nada del dispositivo.</summary>
+    public TimeSpan IdleFor(DateTime utcNow) =>
+        utcNow - new DateTime(Interlocked.Read(ref _lastActivityTicks), DateTimeKind.Utc);
 
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
