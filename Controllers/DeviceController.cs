@@ -18,15 +18,18 @@ public class DeviceController : ControllerBase
     private readonly IDeviceService _deviceService;
     private readonly ICommandService _commandService;
     private readonly ILogger<DeviceController> _logger;
+    private readonly IClientInfoRegistry _clientInfo;
 
     public DeviceController(
         IDeviceService deviceService,
         ICommandService commandService,
-        ILogger<DeviceController> logger)
+        ILogger<DeviceController> logger,
+        IClientInfoRegistry clientInfo)
     {
         _deviceService = deviceService;
         _commandService = commandService;
         _logger = logger;
+        _clientInfo = clientInfo;
     }
 
     // ── POST /api/device/register ──────────────────────────────────────────────
@@ -138,7 +141,11 @@ public class DeviceController : ControllerBase
                 MdmConstants.Headers.DeviceToken, out var token))
             throw new UnauthorizedException("Header 'Device-Token' no encontrado.");
 
-        return await _deviceService.AuthenticateOrThrowAsync(token!);
+        var (device, isNew) = await _deviceService.AuthenticateOrThrowAsync(token!);
+
+        // Cada petición autenticada anota la versión de protocolo y de app que declara el dispositivo.
+        _clientInfo.Report(device.DeviceId, HttpContext.Request.Headers);
+        return (device, isNew);
     }
 
     private string GetClientIp()

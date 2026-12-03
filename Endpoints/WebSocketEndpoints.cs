@@ -54,7 +54,8 @@ public static class WebSocketEndpoints
         [FromServices] ICommandService commandService,
         [FromServices] IWebSocketHub hub,
         [FromServices] StreamingConnectionManager connMgr,
-        [FromServices] ILogger<WebSocketHandlerLog> logger)
+        [FromServices] ILogger<WebSocketHandlerLog> logger,
+        [FromServices] IClientInfoRegistry clientInfo)
     {
         if (!ctx.WebSockets.IsWebSocketRequest)
         {
@@ -80,6 +81,8 @@ public static class WebSocketEndpoints
             ctx.Response.StatusCode = 401;
             return;
         }
+
+        clientInfo.Report(device.DeviceId, ctx.Request.Headers);
 
         var ws = await ctx.WebSockets.AcceptWebSocketAsync();
 

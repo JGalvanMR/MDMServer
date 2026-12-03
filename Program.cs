@@ -95,6 +95,7 @@ builder.Services.AddSingleton<StreamingConnectionManager>();
 builder.Services.AddSingleton<IViewerTicketService, ViewerTicketService>();
 builder.Services.Configure<WsOptions>(builder.Configuration.GetSection("Mdm:Ws"));
 builder.Services.Configure<CommandSchemaOptions>(builder.Configuration.GetSection("Mdm:CommandSchema"));
+builder.Services.AddSingleton<IClientInfoRegistry, ClientInfoRegistry>();
 builder.Services.AddSingleton<IWebSocketHub, WebSocketHub>();
 builder.Services.AddHostedService<WsMetricsReporter>();
 

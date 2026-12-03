@@ -325,6 +325,23 @@ public class AdminController : ControllerBase
     public IActionResult GetDeviceWsStatus(string deviceId, [FromServices] IWebSocketHub hub)
         => Ok(ApiResponse<WsDeviceStatus>.Ok(hub.GetDeviceStatus(deviceId), requestId: Rid()));
 
+    // ── GET /api/admin/devices/{deviceId}/client-info ─────────────────────────
+    // Versión de protocolo y de app que declara el dispositivo (en memoria; se repuebla en su siguiente poll).
+    [HttpGet("devices/{deviceId}/client-info")]
+    public IActionResult GetDeviceClientInfo(string deviceId, [FromServices] IClientInfoRegistry registry)
+    {
+        var info = registry.Get(deviceId);
+        return Ok(ApiResponse<object>.Ok(new
+        {
+            known = info is not null,
+            protocolVersion = info?.ProtocolVersion,
+            appVersion = info?.AppVersion,
+            declared = info?.Declared ?? false,
+            lastReportedAt = info?.LastReportedAt,
+            serverProtocolVersion = CommandCatalog.ProtocolVersion,
+        }, requestId: Rid()));
+    }
+
     // ════════════════════════════════════════════════════════════════════════════
     // LOCATION TRACKING
     // ════════════════════════════════════════════════════════════════════════════
