@@ -25,6 +25,9 @@ public interface IWebSocketHub
     int OnlineCount { get; }
     IReadOnlyList<string> OnlineDeviceIds { get; }
     Task<bool> SendTextAsync(string deviceId, string text);
+
+    /// <summary>Estado de la conexión WS de un dispositivo (también si está offline).</summary>
+    WsDeviceStatus GetDeviceStatus(string deviceId);
 }
 
 public class WebSocketHub : IWebSocketHub
@@ -34,6 +37,7 @@ public class WebSocketHub : IWebSocketHub
     private readonly StreamingConnectionManager _connMgr;
 
     private readonly ConcurrentDictionary<string, DateTime> _lastConnectTime = new();
+    private readonly ConcurrentDictionary<string, DeviceWsHistory> _history = new();
     private static readonly TimeSpan ReconnectCooldown = TimeSpan.FromSeconds(2);
 
     private readonly JsonSerializerOptions _jsonOpts = new()
@@ -68,6 +72,28 @@ public class WebSocketHub : IWebSocketHub
 
     public bool IsOnline(string deviceId) =>
         _connections.TryGetValue(deviceId, out var conn) && conn.IsAlive;
+
+    public WsDeviceStatus GetDeviceStatus(string deviceId)
+    {
+        var now = DateTime.UtcNow;
+        var (lastAt, lastReason) = _history.TryGetValue(deviceId, out var h) ? h.Last() : (null, null);
+        var disconnects = h?.DisconnectsSince(now.AddHours(-1)) ?? 0;
+
+        if (_connections.TryGetValue(deviceId, out var conn) && conn.IsAlive)
+        {
+            return new WsDeviceStatus(
+                Online: true,
+                ConnectionId: conn.ConnectionId,
+                ConnectedAt: conn.ConnectedAt,
+                ConnectedSeconds: (int)(now - conn.ConnectedAt).TotalSeconds,
+                IdleSeconds: (int)conn.IdleFor(now).TotalSeconds,
+                DisconnectsLastHour: disconnects,
+                LastClosedAt: lastAt,
+                LastCloseReason: lastReason);
+        }
+
+        return new WsDeviceStatus(false, null, null, null, null, disconnects, lastAt, lastReason);
+    }
 
     /// <summary>
     /// Maneja el ciclo de vida completo de una conexión WS de un dispositivo.
@@ -163,6 +189,7 @@ public class WebSocketHub : IWebSocketHub
                 _connections.TryRemove(deviceId, out _);
             }
 
+            _history.GetOrAdd(deviceId, _ => new DeviceWsHistory()).Closed(DateTime.UtcNow, conn.CloseReason);
             WsMetrics.ActiveConnections.Add(-1);
             WsMetrics.ConnectionsClosed.Add(1, new KeyValuePair<string, object?>("reason", conn.CloseReason));
             _logger.LogInformation(

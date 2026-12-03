@@ -82,6 +82,13 @@ public sealed class WebSocketLivenessTests : IAsyncLifetime
         await Wait.Until(() => !_hub.IsOnline("MUDO"), timeoutMs: 6000, because: "el servidor debía cerrar la conexión sin actividad");
 
         Assert.Equal(0, _hub.OnlineCount);
+
+        // El estado por dispositivo (lo que consume el panel) refleja el corte y su motivo.
+        var status = _hub.GetDeviceStatus("MUDO");
+        Assert.False(status.Online);
+        Assert.Equal("pong_timeout", status.LastCloseReason);
+        Assert.Equal(1, status.DisconnectsLastHour);
+        Assert.NotNull(status.LastClosedAt);
         Assert.True(Interlocked.Read(ref pongTimeouts) >= 1, "debía registrarse un pong_timeout en las métricas");
     }
 
@@ -90,6 +97,12 @@ public sealed class WebSocketLivenessTests : IAsyncLifetime
     {
         using var alive = await ConnectAsync("VIVO");
         await Wait.Until(() => _hub.IsOnline("VIVO"));
+
+        var online = _hub.GetDeviceStatus("VIVO");
+        Assert.True(online.Online);
+        Assert.False(string.IsNullOrEmpty(online.ConnectionId));
+        Assert.True(online.ConnectedSeconds is >= 0 and < 5);
+        Assert.Equal(0, online.DisconnectsLastHour);
 
         // Cualquier mensaje cuenta como señal de vida (no solo PONG): se envía uno cada 500 ms durante 4 s,
         // el doble del timeout.

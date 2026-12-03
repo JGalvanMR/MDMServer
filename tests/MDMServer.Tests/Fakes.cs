@@ -31,6 +31,9 @@ internal sealed class FakeHub : IWebSocketHub
         return Task.FromResult(true);
     }
 
+    public WsDeviceStatus GetDeviceStatus(string deviceId) =>
+        new(Online.Contains(deviceId), null, null, null, null, 0, null, null);
+
     public Task<bool> PushCommandAsync(string deviceId, WsCommandMessage message) => Task.FromResult(false);
 
     public Task HandleConnectionAsync(string deviceId, WebSocket ws, Func<string, Task> onText, CancellationToken ct)

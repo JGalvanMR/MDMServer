@@ -285,6 +285,12 @@ public class AdminController : ControllerBase
         }, requestId: Rid()));
     }
 
+    // ── GET /api/admin/devices/{deviceId}/ws-status ───────────────────────────
+    // Estado de la conexión WebSocket de un dispositivo: tiempo conectado, inactividad y caídas recientes.
+    [HttpGet("devices/{deviceId}/ws-status")]
+    public IActionResult GetDeviceWsStatus(string deviceId, [FromServices] IWebSocketHub hub)
+        => Ok(ApiResponse<WsDeviceStatus>.Ok(hub.GetDeviceStatus(deviceId), requestId: Rid()));
+
     // ════════════════════════════════════════════════════════════════════════════
     // LOCATION TRACKING
     // ════════════════════════════════════════════════════════════════════════════
